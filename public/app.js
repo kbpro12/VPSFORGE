@@ -12,7 +12,7 @@ async function api(p, o = {}) {
   const fd = o.body instanceof FormData;
   const r = await fetch('/api' + p, { method: o.method || 'GET', headers: { 'x-vf': '1', ...(o.body && !fd ? { 'content-type': 'application/json' } : {}) }, body: o.body ? (fd ? o.body : JSON.stringify(o.body)) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && p !== '/login') { location.reload(); throw new Error('login needed'); }
+  if (r.status === 401 && me) { location.reload(); throw new Error('session ended'); }
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -41,24 +41,14 @@ const PAGES = [
 ];
 
 // ---------- theme ----------
-const THEMES = ['neon', 'matrix', 'light'];
+const THEMES = ['grass', 'forest'];
 const setTheme = t => { document.documentElement.dataset.theme = t; localStorage.setItem('vf-theme', t); };
 const nextTheme = () => setTheme(THEMES[(THEMES.indexOf(document.documentElement.dataset.theme) + 1) % THEMES.length]);
-setTheme(localStorage.getItem('vf-theme') || 'neon');
+setTheme(THEMES.includes(localStorage.getItem('vf-theme')) ? localStorage.getItem('vf-theme') : 'grass');
 
 // ---------- login ----------
-function rain(cv) {
-  const x = cv.getContext('2d'); let w, h, drops;
-  const rs = () => { w = cv.width = innerWidth; h = cv.height = innerHeight; drops = Array.from({ length: Math.ceil(w / 16) }, () => Math.random() * h / 16); }; rs(); addEventListener('resize', rs);
-  const ch = '01アイウエオカキクケコ#$%&<>/'; const id = setInterval(() => {
-    if (!cv.isConnected) return clearInterval(id);
-    x.fillStyle = 'rgba(5,7,13,.12)'; x.fillRect(0, 0, w, h); x.fillStyle = '#22ffaa'; x.font = '14px monospace';
-    drops.forEach((d, i) => { x.fillText(ch[Math.random() * ch.length | 0], i * 16, d * 16); drops[i] = d * 16 > h && Math.random() > .97 ? 0 : d + 1; });
-  }, 50);
-}
 function loginView() {
-  $('#root').innerHTML = `<div class="login"><canvas></canvas><div class="card"><div class="logo">⚡ VPSForge</div><label>Username<input id="u" autocomplete="username" autofocus></label><label>Password<input id="p" type="password" data-pw autocomplete="current-password"></label><label class="chk"><input type="checkbox" data-show> Show password</label><div class="row" style="margin-top:14px"><button class="btn pri" id="go" style="flex:1">Login</button></div><div id="err" class="mut" style="margin-top:10px;color:var(--bad)"></div></div></div>`;
-  rain($('canvas'));
+  $('#root').innerHTML = `<div class="login"><div class="card"><div class="logo">⚡ VPSForge</div><label>Username<input id="u" autocomplete="username" autofocus></label><label>Password<input id="p" type="password" data-pw autocomplete="current-password"></label><label class="chk"><input type="checkbox" data-show> Show password</label><div class="row" style="margin-top:14px"><button class="btn pri" id="go" style="flex:1">Login</button></div><div id="err" class="mut" style="margin-top:10px;color:var(--bad)"></div></div></div>`;
   const go = async () => { try { await api('/login', { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); boot(); } catch (e) { $('#err').textContent = e.message; } };
   $('#go').onclick = go; for (const id of ['#u', '#p']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   setTimeout(() => $('#u').focus(), 50);
@@ -68,7 +58,7 @@ const logout = async () => { await api('/logout', { method: 'POST' }); location.
 // ---------- shell ----------
 function appView() {
   const nav = PAGES.filter(p => me.role === 'admin' || p.all);
-  $('#root').innerHTML = `<div class="app"><nav class="side"><div class="logo">⚡ VPSForge</div>${nav.map(p => `<a data-p="${p.id}" href="#${p.id}"><span>${p.i}</span>${p.t}</a>`).join('')}</nav><div class="content"><div class="top"><b>${esc(me.host)}</b><span class="pill">${esc(me.role)}</span><span class="sp"></span><button class="btn sm" id="pal"><kbd>Ctrl</kbd>+<kbd>K</kbd></button><button class="btn sm" id="th">🎨 Theme</button><span class="mut">${esc(me.username)}</span><button class="btn sm" id="lo">Logout</button></div><div class="main" id="main"></div></div></div>`;
+  $('#root').innerHTML = `<div class="app"><nav class="side"><div class="logo">⚡ VPSForge</div>${nav.map(p => `<a data-p="${p.id}" href="#${p.id}"><span>${p.i}</span>${p.t}</a>`).join('')}</nav><div class="content"><div class="top"><b>${esc(me.host)}</b><span class="pill">${esc(me.role)}</span><span class="sp"></span><button class="btn sm" id="pal"><kbd>Ctrl</kbd>+<kbd>K</kbd></button><button class="btn sm" id="th">🌿 Theme</button><span class="mut">${esc(me.username)}</span><button class="btn sm" id="lo">Logout</button></div><div class="main" id="main"></div></div></div>`;
   $('#th').onclick = nextTheme; $('#lo').onclick = logout; $('#pal').onclick = palette;
   route();
 }
@@ -135,7 +125,7 @@ PG.dash = async el => {
     $('#bd').innerHTML = bar(s.disk.used, s.disk.size); $('#vd2').textContent = `${bytes(s.disk.used)} / ${bytes(s.disk.size)}`;
     $('#vl').textContent = s.load.join(' '); $('#vu').textContent = 'up ' + dur(s.up);
     $('#vn').textContent = `↓ ${bytes(s.net.rx)}/s   ↑ ${bytes(s.net.tx)}/s   RAM ${bytes(s.mem.used)} / ${bytes(s.mem.total)}`;
-    line($('#cc'), [[hs.cpu, '--ac']], 100); line($('#cm'), [[hs.mem, '--ac2']], 100); line($('#cn'), [[hs.rx, '--ok'], [hs.tx, '--ac2']]);
+    line($('#cc'), [[hs.cpu, '--ac']], 100); line($('#cm'), [[hs.mem, '--ac2']], 100); line($('#cn'), [[hs.rx, '--ac'], [hs.tx, '--warn']]);
   };
 };
 
