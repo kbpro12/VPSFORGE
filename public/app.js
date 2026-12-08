@@ -20,7 +20,7 @@ function toast(m, bad) { const t = document.createElement('div'); t.className = 
 function modal(html, cls = '') { const m = document.createElement('div'); m.className = 'modal'; m.innerHTML = `<div class="mbox ${cls}">${html}</div>`; m.addEventListener('mousedown', e => { if (e.target === m) m.remove(); }); document.body.append(m); return m; }
 function ask(title, fields, okText = 'OK') {
   return new Promise(res => {
-    const m = modal(`<h3>${esc(title)}</h3>${fields.map(f => `<label>${esc(f.label)}${f.area ? `<textarea name="${f.k}" rows="4">${esc(f.v || '')}</textarea>` : `<input name="${f.k}" type="${f.type || 'text'}" value="${esc(f.v ?? '')}" placeholder="${esc(f.ph || '')}">`}</label>`).join('')}<div class="row"><button class="btn" data-x="c">Cancel</button><button class="btn pri" data-x="o">${esc(okText)}</button></div>`);
+    const m = modal(`<h3>${esc(title)}</h3>${fields.map(f => `<label>${esc(f.label)}${f.area ? `<textarea name="${f.k}" rows="4">${esc(f.v || '')}</textarea>` : `<input name="${f.k}" type="${f.type || 'text'}" ${f.type === 'password' ? 'data-pw' : ''} value="${esc(f.v ?? '')}" placeholder="${esc(f.ph || '')}">`}</label>`).join('')}${fields.some(f => f.type === 'password') ? '<label class="chk"><input type="checkbox" data-show> Show password</label>' : ''}<div class="row"><button class="btn" data-x="c">Cancel</button><button class="btn pri" data-x="o">${esc(okText)}</button></div>`);
     const fin = v => { m.remove(); res(v); };
     m.onclick = e => { const x = e.target.dataset.x; if (x === 'c') fin(null); if (x === 'o') fin(Object.fromEntries($$('input,textarea', m).map(i => [i.name, i.value]))); };
     m.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') $('[data-x=o]', m).click(); if (e.key === 'Escape') fin(null); });
@@ -57,7 +57,7 @@ function rain(cv) {
   }, 50);
 }
 function loginView() {
-  $('#root').innerHTML = `<div class="login"><canvas></canvas><div class="card"><div class="logo">⚡ VPSForge</div><label>Username<input id="u" autocomplete="username" autofocus></label><label>Password<input id="p" type="password" autocomplete="current-password"></label><div class="row" style="margin-top:14px"><button class="btn pri" id="go" style="flex:1">Login</button></div><div id="err" class="mut" style="margin-top:10px;color:var(--bad)"></div></div></div>`;
+  $('#root').innerHTML = `<div class="login"><canvas></canvas><div class="card"><div class="logo">⚡ VPSForge</div><label>Username<input id="u" autocomplete="username" autofocus></label><label>Password<input id="p" type="password" data-pw autocomplete="current-password"></label><label class="chk"><input type="checkbox" data-show> Show password</label><div class="row" style="margin-top:14px"><button class="btn pri" id="go" style="flex:1">Login</button></div><div id="err" class="mut" style="margin-top:10px;color:var(--bad)"></div></div></div>`;
   rain($('canvas'));
   const go = async () => { try { await api('/login', { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); boot(); } catch (e) { $('#err').textContent = e.message; } };
   $('#go').onclick = go; for (const id of ['#u', '#p']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
@@ -84,6 +84,7 @@ document.addEventListener('click', async e => {
   const el = e.target.closest('[data-a]'); if (!el || !H[el.dataset.a]) return;
   try { await H[el.dataset.a](el.dataset, el, e); } catch (er) { toast(er.message, true); }
 });
+document.addEventListener('change', e => { if (!e.target.matches('[data-show]')) return; const box = e.target.closest('.modal,.card'); $$('input[data-pw]', box).forEach(i => { i.type = e.target.checked ? 'text' : 'password'; }); });
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && me) { e.preventDefault(); palette(); } });
 
 function palette() {
@@ -298,7 +299,7 @@ PG.shares = async el => {
 // ---------- settings ----------
 PG.settings = async el => {
   const adm = me.role === 'admin', S = adm ? await api('/settings') : null, A = adm ? await api('/audit') : [];
-  el.innerHTML = `<h1>Settings</h1><div class="card"><h3>🔑 Change password</h3><div class="row wrap"><input id="op" type="password" placeholder="old password"><input id="np" type="password" placeholder="new password (8+)"><button class="btn pri" data-a="pw">Change</button></div></div>
+  el.innerHTML = `<h1>Settings</h1><div class="card"><h3>🔑 Change password</h3><div class="row wrap"><input id="op" type="password" data-pw placeholder="old password"><input id="np" type="password" data-pw placeholder="new password (8+)"><label class="chk" style="margin:0"><input type="checkbox" data-show> show</label><button class="btn pri" data-a="pw">Change</button></div></div>
   ${adm ? `<div class="card"><h3>🔔 Alerts (Discord / Slack webhook)</h3><label>Webhook URL<input id="au" value="${esc(S.alerts.url)}" placeholder="https://discord.com/api/webhooks/..."></label><div class="row wrap"><label>CPU %<input id="ac" type="number" value="${S.alerts.cpu}"></label><label>RAM %<input id="am" type="number" value="${S.alerts.mem}"></label><label>Disk %<input id="ad" type="number" value="${S.alerts.disk}"></label><label style="min-width:110px">Enabled<input id="ao" type="checkbox" ${S.alerts.on ? 'checked' : ''} style="width:auto;display:block"></label></div><div class="row"><button class="btn pri" data-a="sv">Save</button><button class="btn" data-a="test">Send test</button></div></div>
   <div class="card"><h3>⏻ Power</h3><button class="btn bad" data-a="reboot">Reboot server</button></div>
   <div class="card tbl"><h3>📜 Audit log</h3><table><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th></tr>${A.map(x => `<tr><td>${when(x.t)}</td><td>${esc(x.u)}</td><td>${esc(x.a)}</td><td class="mono clip">${esc(x.d)}</td></tr>`).join('')}</table></div>` : ''}`;

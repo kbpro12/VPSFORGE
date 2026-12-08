@@ -50,3 +50,4 @@ input[type=checkbox]{width:auto}
 .main{min-height:0}.card h3{margin-top:0}
 .btn:disabled{opacity:.5;cursor:wait}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px}
+label.chk{display:flex;align-items:center;gap:8px;cursor:pointer;margin:10px 0 0}label.chk input{width:auto;margin:0}
