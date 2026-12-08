@@ -60,7 +60,8 @@ function loginView() {
   $('#root').innerHTML = `<div class="login"><canvas></canvas><div class="card"><div class="logo">⚡ VPSForge</div><label>Username<input id="u" autocomplete="username" autofocus></label><label>Password<input id="p" type="password" autocomplete="current-password"></label><div class="row" style="margin-top:14px"><button class="btn pri" id="go" style="flex:1">Login</button></div><div id="err" class="mut" style="margin-top:10px;color:var(--bad)"></div></div></div>`;
   rain($('canvas'));
   const go = async () => { try { await api('/login', { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); boot(); } catch (e) { $('#err').textContent = e.message; } };
-  $('#go').onclick = go; $('#p').onkeydown = e => e.key === 'Enter' && go();
+  $('#go').onclick = go; for (const id of ['#u', '#p']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  setTimeout(() => $('#u').focus(), 50);
 }
 const logout = async () => { await api('/logout', { method: 'POST' }); location.reload(); };
 
@@ -98,7 +99,8 @@ function palette() {
 
 // ---------- charts ----------
 function line(cv, series, max) {
-  const w = cv.width = cv.clientWidth * devicePixelRatio, h = cv.height = (+cv.getAttribute('height') || 60) * devicePixelRatio, x = cv.getContext('2d');
+  const bh = +cv.dataset.h || 60; cv.style.height = bh + 'px';
+  const w = cv.width = Math.max(1, cv.clientWidth * devicePixelRatio), h = cv.height = bh * devicePixelRatio, x = cv.getContext('2d');
   x.clearRect(0, 0, w, h); const cs = getComputedStyle(document.documentElement);
   series.forEach(([data, col]) => {
     if (data.length < 2) return; const m = max || Math.max(1, ...data) * 1.15, st = w / 59;
@@ -117,15 +119,16 @@ PG.dash = async el => {
   }
   const info = await api('/sysinfo');
   el.innerHTML = `<h1>Dashboard</h1><div class="grid4">
-  <div class="card"><div class="lbl">CPU · ${info.cores} cores</div><div class="big" id="vc">–</div><canvas id="cc" height="50"></canvas></div>
-  <div class="card"><div class="lbl">Memory</div><div class="big" id="vm">–</div><canvas id="cm" height="50"></canvas></div>
+  <div class="card"><div class="lbl">CPU · ${info.cores} cores</div><div class="big" id="vc">–</div><canvas id="cc" data-h="50"></canvas></div>
+  <div class="card"><div class="lbl">Memory</div><div class="big" id="vm">–</div><canvas id="cm" data-h="50"></canvas></div>
   <div class="card"><div class="lbl">Disk /</div><div class="big" id="vd">–</div><div id="bd"></div><div class="mut" id="vd2"></div></div>
   <div class="card"><div class="lbl">Load · Uptime</div><div class="big" id="vl">–</div><div class="mut" id="vu"></div></div></div>
-  <div class="grid2"><div class="card"><div class="lbl">Network</div><canvas id="cn" height="110"></canvas><div class="mono" id="vn"></div></div>
+  <div class="grid2"><div class="card"><div class="lbl">Network</div><canvas id="cn" data-h="110"></canvas><div class="mono" id="vn"></div></div>
   <div class="card"><div class="lbl">System</div><table class="mono"><tr><td>Host</td><td>${esc(info.host)}</td></tr><tr><td>OS</td><td>${esc(info.os)}</td></tr><tr><td>Kernel</td><td>${esc(info.kernel)}</td></tr><tr><td>CPU</td><td>${esc(info.cpu)}</td></tr><tr><td>RAM</td><td>${bytes(info.mem)}</td></tr><tr><td>Node</td><td>${esc(info.node)}</td></tr><tr><td>systemd</td><td>${info.systemd ? 'yes' : 'no (limits weaker)'}</td></tr><tr><td>Tools</td><td>${Object.entries(info.features).map(([k, v]) => `<span class="pill ${v ? 'ok' : 'bad'}">${k}</span>`).join(' ')}</td></tr></table></div></div>`;
   const hs = { cpu: [], mem: [], rx: [], tx: [] }, push = (a, v) => { a.push(v); if (a.length > 60) a.shift(); };
   const ws = new WebSocket(`${proto}://${location.host}/ws/stats`); cleanup.push(() => ws.close());
   ws.onmessage = e => {
+    if (!$('#vc')) return;
     const s = JSON.parse(e.data); push(hs.cpu, s.cpu); push(hs.mem, s.mem.pct); push(hs.rx, s.net.rx); push(hs.tx, s.net.tx);
     $('#vc').textContent = s.cpu + '%'; $('#vm').textContent = s.mem.pct + '%'; $('#vd').textContent = s.disk.pct + '%';
     $('#bd').innerHTML = bar(s.disk.used, s.disk.size); $('#vd2').textContent = `${bytes(s.disk.used)} / ${bytes(s.disk.size)}`;
