@@ -188,7 +188,7 @@ router.patch('/tenants/:id', admin, wrap(async (q, s) => {
 }));
 router.delete('/tenants/:id', admin, wrap(async (q, s) => {
   const u = db.users.find(x => x.id === q.params.id && x.role === 'tenant'); if (!u) throw httpErr(404, 'no slice');
-  await sh('pkill', ['-KILL', '-u', u.linux]); await sh('userdel', q.query.keep ? [u.linux] : ['-r', u.linux]);
+  await require('./run').purgeOwner(u.id); await sh('pkill', ['-KILL', '-u', u.linux]); await sh('userdel', q.query.keep ? [u.linux] : ['-r', u.linux]);
   db.users = db.users.filter(x => x !== u); db.shares = db.shares.filter(x => x.owner !== u.username); save();
   audit(q.user.username, 'slice_delete', u.username); s.json({ ok: true });
 }));
@@ -287,23 +287,70 @@ router.put('/cron', admin, wrap(async (q, s) => {
 
 // ---------- app store + tweaks ----------
 const dkr = 'command -v docker >/dev/null || { echo "Docker missing: install the Docker app first"; exit 1; }\n';
+// Docker apps bind to your Tailscale IP when available (private), else 0.0.0.0. ports: [host, container, 'pub'?, proto?]
+const BIND = 'BIND=$(tailscale ip -4 2>/dev/null | head -n1); { [ -n "$BIND" ] && ip -4 addr show 2>/dev/null | grep -q "$BIND"; } || BIND=0.0.0.0\n';
+const dk8 = (name, image, ports, extra = '', url = 0) => dkr + BIND + `docker rm -f ${name} >/dev/null 2>&1\ndocker run -d --restart=always --name ${name} ${ports.map(([h, c, pub, pr]) => `-p ${pub ? '0.0.0.0' : '$BIND'}:${h}:${c}${pr ? '/' + pr : ''}`).join(' ')} ${extra} ${image} && echo "✔ ${name} is running"${url ? ` && echo "Open: http://$BIND:${url}"` : ''}`;
+const apt = pk => `apt-get update && apt-get install -y ${pk}`;
 const APPS = [
-  { id: 'docker', n: 'Docker', i: '🐳', d: 'Container engine (needed by many apps)', run: 'curl -fsSL https://get.docker.com | sh' },
-  { id: 'nginx', n: 'Nginx', i: '🌐', d: 'Fast web server / reverse proxy', run: 'apt-get update && apt-get install -y nginx' },
-  { id: 'node', n: 'Node.js 22', i: '🟩', d: 'JavaScript runtime for your apps', run: 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs' },
-  { id: 'python', n: 'Python + venv', i: '🐍', d: 'Python 3, pip and venv', run: 'apt-get update && apt-get install -y python3 python3-pip python3-venv' },
-  { id: 'fail2ban', n: 'Fail2ban', i: '🛡️', d: 'Auto-ban SSH brute force bots', run: 'apt-get update && apt-get install -y fail2ban && systemctl enable --now fail2ban' },
-  { id: 'certbot', n: 'Certbot', i: '🔒', d: 'Free HTTPS certificates', run: 'apt-get update && apt-get install -y certbot' },
-  { id: 'codeserver', n: 'VS Code (code-server)', i: '💻', d: 'VS Code in browser on port 8080', run: 'curl -fsSL https://code-server.dev/install.sh | sh && systemctl enable --now code-server@root || true' },
-  { id: 'portainer', n: 'Portainer', i: '⚓', d: 'Docker web UI on port 9443', run: dkr + 'docker volume create portainer_data && docker run -d -p 9443:9443 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data portainer/portainer-ce:latest' },
-  { id: 'kuma', n: 'Uptime Kuma', i: '📈', d: 'Self-hosted uptime monitor, port 3001', run: dkr + 'docker run -d --restart=always -p 3001:3001 -v uptime-kuma:/app/data --name uptime-kuma louislam/uptime-kuma:1' },
-  { id: 'minecraft', n: 'Minecraft Server', i: '⛏️', d: 'Java edition server, port 25565 (accepts EULA)', run: dkr + 'docker run -d --restart=always -p 25565:25565 -e EULA=TRUE -v mc-data:/data --name minecraft itzg/minecraft-server' },
-  { id: 'postgres', n: 'PostgreSQL 16', i: '🐘', d: 'Database on localhost:5432 (random password)', run: dkr + 'PW=$(openssl rand -hex 12); docker run -d --restart=always --name postgres -e POSTGRES_PASSWORD=$PW -p 127.0.0.1:5432:5432 -v pgdata:/var/lib/postgresql/data postgres:16 && echo "POSTGRES PASSWORD: $PW"' },
-  { id: 'update', n: 'System update', i: '⬆️', d: 'apt update + upgrade (tweak)', run: 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade' },
-  { id: 'swap', n: 'Add 2GB swap', i: '🧠', d: 'More memory headroom (tweak)', run: '[ -f /swapfile ] && { echo "swapfile exists"; exit 0; }; fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab && echo done' },
-  { id: 'bbr', n: 'Enable BBR', i: '🚀', d: 'Faster TCP congestion control (tweak)', run: 'printf "net.core.default_qdisc=fq\\nnet.ipv4.tcp_congestion_control=bbr\\n" > /etc/sysctl.d/99-bbr.conf && sysctl --system | tail -n 3' }
+  // ---- runtimes ----
+  { id: 'docker', c: 'Runtime', n: 'Docker', i: '🐳', d: 'Container engine (needed for Docker apps)', run: 'curl -fsSL https://get.docker.com | sh' },
+  { id: 'node', c: 'Runtime', n: 'Node.js 22', i: '🟩', d: 'JavaScript runtime', run: 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs' },
+  { id: 'pm2', c: 'Runtime', n: 'PM2', i: '♻️', d: 'Node process manager (needs Node.js)', run: 'npm install -g pm2 && pm2 -v' },
+  { id: 'python', c: 'Runtime', n: 'Python + venv', i: '🐍', d: 'Python 3, pip, venv', run: apt('python3 python3-pip python3-venv') },
+  { id: 'java', c: 'Runtime', n: 'Java (JRE)', i: '☕', d: 'Default headless Java runtime', run: apt('default-jre-headless') },
+  { id: 'go', c: 'Runtime', n: 'Go', i: '🐹', d: 'Go compiler from apt', run: apt('golang-go') },
+  { id: 'php', c: 'Runtime', n: 'PHP + Composer', i: '🐘', d: 'PHP-FPM, common extensions, Composer', run: apt('php-cli php-fpm php-mysql php-curl php-mbstring php-xml php-zip composer') },
+  { id: 'bun', c: 'Runtime', n: 'Bun', i: '🥟', d: 'Fast JS runtime and bundler', run: 'apt-get install -y unzip && curl -fsSL https://bun.sh/install | bash' },
+  { id: 'rust', c: 'Runtime', n: 'Rust (rustup)', i: '🦀', d: 'Rust toolchain', run: "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y" },
+  // ---- web ----
+  { id: 'nginx', c: 'Web', n: 'Nginx', i: '🌐', d: 'Web server / reverse proxy', run: apt('nginx') },
+  { id: 'certbot', c: 'Web', n: 'Certbot', i: '🔒', d: 'Free HTTPS certificates', run: apt('certbot') },
+  { id: 'npm', c: 'Web', n: 'Nginx Proxy Manager', i: '🔀', d: 'Proxy + SSL with a web UI (admin :81)', run: dk8('npm', 'jc21/nginx-proxy-manager:latest', [[80, 80, 1], [443, 443, 1], [81, 81]], '-v npm-data:/data -v npm-letsencrypt:/etc/letsencrypt', 81) },
+  // ---- databases ----
+  { id: 'mariadb', c: 'Database', n: 'MariaDB', i: '🗄️', d: 'MySQL-compatible database (localhost)', run: apt('mariadb-server') + ' && systemctl enable --now mariadb' },
+  { id: 'redis', c: 'Database', n: 'Redis', i: '🧠', d: 'In-memory cache (localhost)', run: apt('redis-server') + ' && systemctl enable --now redis-server' },
+  { id: 'postgres', c: 'Database', n: 'PostgreSQL 16', i: '🐘', d: 'Container on localhost:5432, random password', run: dkr + 'PW=$(openssl rand -hex 12); docker rm -f postgres >/dev/null 2>&1; docker run -d --restart=always --name postgres -e POSTGRES_PASSWORD=$PW -p 127.0.0.1:5432:5432 -v pgdata:/var/lib/postgresql/data postgres:16 && echo "POSTGRES PASSWORD: $PW"' },
+  { id: 'mongo', c: 'Database', n: 'MongoDB 7', i: '🍃', d: 'Container on localhost:27017', run: dkr + 'docker rm -f mongo >/dev/null 2>&1; docker run -d --restart=always --name mongo -p 127.0.0.1:27017:27017 -v mongo-data:/data/db mongo:7 && echo "✔ mongo is running"' },
+  // ---- docker apps ----
+  { id: 'portainer', c: 'Docker apps', n: 'Portainer', i: '⚓', d: 'Docker web UI (https :9443)', run: dk8('portainer', 'portainer/portainer-ce:latest', [[9443, 9443]], '-v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data', 9443) },
+  { id: 'vaultwarden', c: 'Docker apps', n: 'Vaultwarden', i: '🔐', d: 'Bitwarden-compatible password manager (:8081)', run: dk8('vaultwarden', 'vaultwarden/server:latest', [[8081, 80]], '-v vw-data:/data', 8081) },
+  { id: 'gitea', c: 'Docker apps', n: 'Gitea', i: '🍵', d: 'Self-hosted Git (:3000, ssh :2222)', run: dk8('gitea', 'gitea/gitea:latest', [[3000, 3000], [2222, 22]], '-v gitea-data:/data', 3000) },
+  { id: 'nextcloud', c: 'Docker apps', n: 'Nextcloud', i: '☁️', d: 'Your own cloud storage (:8083)', run: dk8('nextcloud', 'nextcloud:latest', [[8083, 80]], '-v nextcloud-data:/var/www/html', 8083) },
+  { id: 'filebrowser', c: 'Docker apps', n: 'File Browser', i: '📁', d: 'Web file manager for /srv (:8082)', run: dk8('filebrowser', 'filebrowser/filebrowser:latest', [[8082, 80]], '-v /srv:/srv -v fb-db:/database -e FB_DATABASE=/database/filebrowser.db', 8082) },
+  { id: 'n8n', c: 'Docker apps', n: 'n8n', i: '🔗', d: 'Workflow automation (:5678)', run: dk8('n8n', 'n8nio/n8n:latest', [[5678, 5678]], '-v n8n-data:/home/node/.n8n -e N8N_SECURE_COOKIE=false', 5678) },
+  { id: 'memos', c: 'Docker apps', n: 'Memos', i: '📝', d: 'Lightweight notes (:5230)', run: dk8('memos', 'neosmemo/memos:stable', [[5230, 5230]], '-v memos-data:/var/opt/memos', 5230) },
+  { id: 'jellyfin', c: 'Docker apps', n: 'Jellyfin', i: '🎬', d: 'Media server, media in /srv/media (:8096)', run: dk8('jellyfin', 'jellyfin/jellyfin:latest', [[8096, 8096]], '-v jf-config:/config -v jf-cache:/cache -v /srv/media:/media', 8096) },
+  { id: 'ollama', c: 'Docker apps', n: 'Ollama (local AI)', i: '🤖', d: 'Run LLMs locally. Needs lots of RAM (:11434)', run: dk8('ollama', 'ollama/ollama:latest', [[11434, 11434]], '-v ollama:/root/.ollama', 11434) },
+  { id: 'minecraft', c: 'Docker apps', n: 'Minecraft Java', i: '⛏️', d: 'Server on public port 25565 (accepts EULA)', run: dk8('minecraft', 'itzg/minecraft-server', [[25565, 25565, 1]], '-e EULA=TRUE -v mc-data:/data') },
+  { id: 'bedrock', c: 'Docker apps', n: 'Minecraft Bedrock', i: '🧱', d: 'Phone/console edition, UDP 19132 (accepts EULA)', run: dk8('bedrock', 'itzg/minecraft-bedrock-server', [[19132, 19132, 1, 'udp']], '-e EULA=TRUE -v bedrock-data:/data') },
+  { id: 'codeserver', c: 'Docker apps', n: 'VS Code (code-server)', i: '💻', d: 'VS Code in the browser, localhost:8080', run: 'curl -fsSL https://code-server.dev/install.sh | sh && systemctl enable --now code-server@root || true' },
+  // ---- monitoring ----
+  { id: 'kuma', c: 'Monitoring', n: 'Uptime Kuma', i: '📈', d: 'Uptime monitor with alerts (:3001)', run: dk8('uptime-kuma', 'louislam/uptime-kuma:1', [[3001, 3001]], '-v uptime-kuma:/app/data', 3001) },
+  { id: 'grafana', c: 'Monitoring', n: 'Grafana', i: '📊', d: 'Dashboards and graphs (:3002)', run: dk8('grafana', 'grafana/grafana-oss:latest', [[3002, 3000]], '-v grafana-data:/var/lib/grafana', 3002) },
+  { id: 'dozzle', c: 'Monitoring', n: 'Dozzle', i: '📜', d: 'Live Docker log viewer (:8888)', run: dk8('dozzle', 'amir20/dozzle:latest', [[8888, 8080]], '-v /var/run/docker.sock:/var/run/docker.sock:ro', 8888) },
+  { id: 'watchtower', c: 'Monitoring', n: 'Watchtower', i: '🗼', d: 'Auto-update your Docker containers daily', run: dkr + 'docker rm -f watchtower >/dev/null 2>&1; docker run -d --restart=always --name watchtower -v /var/run/docker.sock:/var/run/docker.sock containrrr/watchtower --interval 86400 && echo "✔ watchtower is running"' },
+  // ---- security ----
+  { id: 'fail2ban', c: 'Security', n: 'Fail2ban', i: '🛡️', d: 'Auto-ban SSH brute-force bots', run: apt('fail2ban') + ' && systemctl enable --now fail2ban' },
+  { id: 'ufw', c: 'Security', n: 'UFW firewall', i: '🧱', d: 'Install ufw (enable in Network page)', run: apt('ufw') },
+  { id: 'unattended', c: 'Security', n: 'Auto security updates', i: '🔄', d: 'unattended-upgrades patches automatically', run: apt('unattended-upgrades') + ' && dpkg-reconfigure -f noninteractive unattended-upgrades' },
+  { id: 'lynis', c: 'Security', n: 'Lynis audit', i: '🔎', d: 'Runs a full security audit now', run: apt('lynis') + ' && lynis audit system --quick --no-colors 2>&1 | tail -n 80' },
+  { id: 'rkhunter', c: 'Security', n: 'Rootkit scan', i: '🕵️', d: 'rkhunter rootkit / backdoor check', run: apt('rkhunter') + ' && rkhunter --update; rkhunter --check --sk --rwo' },
+  { id: 'clamav', c: 'Security', n: 'ClamAV virus scan', i: '🦠', d: 'Scans /root /srv /var/www /tmp (needs ~1 GB RAM)', run: apt('clamav') + ' && (systemctl stop clamav-freshclam; freshclam; systemctl start clamav-freshclam); clamscan -ri /root /srv /var/www /tmp 2>/dev/null | tail -n 40' },
+  // ---- tools ----
+  { id: 'htop', c: 'Tools', n: 'Admin toolkit', i: '🧰', d: 'htop btop ncdu tmux iotop iftop nload tree jq zip', run: apt('htop btop ncdu tmux iotop iftop nload tree jq zip unzip') },
+  { id: 'git', c: 'Tools', n: 'Git', i: '🌱', d: 'Version control', run: apt('git') },
+  { id: 'ffmpeg', c: 'Tools', n: 'FFmpeg', i: '🎞️', d: 'Video / audio converter', run: apt('ffmpeg') },
+  { id: 'rclone', c: 'Tools', n: 'rclone', i: '🔁', d: 'Sync to Google Drive, S3, etc.', run: 'curl -fsSL https://rclone.org/install.sh | bash' },
+  { id: 'speedtest', c: 'Tools', n: 'Speed test', i: '⚡', d: 'Test this VPS internet speed now', run: apt('speedtest-cli') + ' && speedtest-cli --simple' },
+  { id: 'wireguard', c: 'Tools', n: 'WireGuard tools', i: '🐉', d: 'wg and wg-quick', run: apt('wireguard-tools') },
+  // ---- tweaks ----
+  { id: 'update', c: 'Tweaks', n: 'System update', i: '⬆️', d: 'apt update + upgrade', run: 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade' },
+  { id: 'swap', c: 'Tweaks', n: 'Add 2GB swap', i: '🧠', d: 'More memory headroom', run: '[ -f /swapfile ] && { echo "swapfile exists"; exit 0; }; fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab && echo done' },
+  { id: 'bbr', c: 'Tweaks', n: 'Enable BBR', i: '🚀', d: 'Faster TCP congestion control', run: 'printf "net.core.default_qdisc=fq\\nnet.ipv4.tcp_congestion_control=bbr\\n" > /etc/sysctl.d/99-bbr.conf && sysctl --system | tail -n 3' },
+  { id: 'tz', c: 'Tweaks', n: 'Timezone = UTC', i: '🕒', d: 'Set server timezone to UTC and enable NTP', run: 'timedatectl set-timezone UTC; timedatectl set-ntp true; timedatectl' },
+  { id: 'jlimit', c: 'Tweaks', n: 'Limit journal size', i: '📏', d: 'Keep system logs under 200 MB forever', run: "mkdir -p /etc/systemd/journald.conf.d && printf '[Journal]\\nSystemMaxUse=200M\\n' > /etc/systemd/journald.conf.d/99-vpsforge.conf && systemctl restart systemd-journald && echo done" }
 ];
-router.get('/apps', admin, (q, s) => s.json(APPS.map(({ id, n, i, d }) => ({ id, n, i, d }))));
+router.get('/apps', admin, (q, s) => s.json(APPS.map(({ id, c, n, i, d }) => ({ id, c, n, i, d }))));
 router.post('/apps/run', admin, (q, s) => {
   const a = APPS.find(x => x.id === (q.body || {}).id); if (!a) return s.status(404).json({ error: 'no such app' });
   audit(q.user.username, 'app_run', a.id);
@@ -343,5 +390,10 @@ router.put('/settings', admin, (q, s) => {
 router.post('/settings/test-alert', admin, wrap(async (q, s) => s.json({ ok: await C.notify(`✅ VPSForge test alert from ${os.hostname()}`) })));
 router.get('/audit', admin, (q, s) => s.json(db.audit.slice(-200).reverse()));
 router.post('/system/reboot', admin, wrap(async (q, s) => { audit(q.user.username, 'reboot'); s.json({ ok: true }); setTimeout(() => sh('reboot'), 1000); }));
+
+router.use('/run', require('./run').router);
+router.use('/wipe', admin, require('./wipe'));
+router.use('/guard', admin, require('./lib/guard').router);
+router.use('/opt', admin, require('./optimize'));
 
 module.exports = router;

@@ -14,7 +14,8 @@ let db = { users: [], shares: [], audit: [], settings: {} };
 if (fs.existsSync(DBF)) db = Object.assign(db, JSON.parse(fs.readFileSync(DBF, 'utf8')));
 db.settings = Object.assign({
   secret: crypto.randomBytes(32).toString('hex'), fsRoot: '/',
-  alerts: { on: false, url: '', cpu: 90, mem: 90, disk: 90 }
+  alerts: { on: false, url: '', cpu: 90, mem: 90, disk: 90 },
+  guard: { on: false, miners: true, tmp: false, hog: false, hogCpu: 90, rules: [] }
 }, db.settings);
 
 let timer;

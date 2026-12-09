@@ -59,5 +59,6 @@ stats.subs.add(s => {
   }
 });
 
+require('./lib/guard').start(); require('./run').boot();
 server.listen(PORT, HOST, () => console.log(`VPSForge on http://${HOST}:${PORT}  tailscale-only=${TSONLY}`));
 process.on('uncaughtException', e => console.error('uncaught', e));
